@@ -34,6 +34,69 @@ var v3Info = ast.NewObject(
 	keyValue("encoding", "protojson"),
 )
 var errInvalidPath = errors.New("invalid parsed path")
+var errMissingBoundary = errors.New("invalid content-type header: multipart type without boundary")
+
+// bodyType is the kind of request body a media type denotes, which selects the parser.
+type bodyType int
+
+const (
+	bodyTypeUnsupported bodyType = iota
+	bodyTypeJSON
+	bodyTypeGRPC
+	bodyTypeURLEncoded
+	bodyTypeMultipart
+)
+
+// classifyMediaType maps a lowercased media type to the kind of body it denotes.
+func classifyMediaType(mediaType string) bodyType {
+	switch {
+	case mediaType == "application/grpc" || mediaType == "application/grpc+proto":
+		return bodyTypeGRPC
+	case strings.HasPrefix(mediaType, "application/grpc"):
+		// Other gRPC types (e.g. grpc-web, grpc+json) are not decoded as protobuf, and
+		// must not be mistaken for JSON through their suffix.
+		return bodyTypeUnsupported
+	case mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"):
+		// Types with the "+json" structured syntax suffix (RFC 6839) are JSON. The suffix
+		// is what follows the last "+" (RFC 6838 section 4.2.8).
+		return bodyTypeJSON
+	case mediaType == "application/x-www-form-urlencoded":
+		return bodyTypeURLEncoded
+	case mediaType == "multipart/form-data":
+		return bodyTypeMultipart
+	default:
+		return bodyTypeUnsupported
+	}
+}
+
+// parseContentType returns the kind of body denoted by a Content-Type header value and, for
+// multipart bodies, the boundary. It fails on malformed values, which includes multiple
+// Content-Type headers (Envoy joins duplicate headers with a comma, and backends differ on
+// which of them they honor), and multipart types without a boundary (RFC 2046 section 5.1.1).
+func parseContentType(val string) (bodyType, string, error) {
+	mediaType, params, err := mime.ParseMediaType(val)
+	if err != nil {
+		return bodyTypeUnsupported, "", fmt.Errorf("invalid content-type header: %w", err)
+	}
+
+	kind := classifyMediaType(mediaType)
+	if kind != bodyTypeMultipart {
+		return kind, "", nil
+	}
+
+	boundary := params["boundary"]
+	if boundary == "" {
+		return bodyTypeUnsupported, "", errMissingBoundary
+	}
+	return kind, boundary, nil
+}
+
+// isJSONPart returns true if the Content-Type of a multipart part denotes JSON. A part
+// with a missing or malformed Content-Type is treated as a plain string.
+func isJSONPart(val string) bool {
+	kind, _, err := parseContentType(val)
+	return err == nil && kind == bodyTypeJSON
+}
 
 // RequestToInput - Converts a CheckRequest in either protobuf 2 or 3 to an input map
 func RequestToInput(req any, logger logging.Logger, protoSet *protoregistry.Files, skipRequestBodyParse bool) (map[string]any, error) {
@@ -144,8 +207,16 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 		return nil, true, nil
 	}
 
-	if val, ok := headers["content-type"]; ok {
-		if strings.Contains(val, "application/json") {
+	if val, ok := headers["content-type"]; ok && strings.TrimSpace(val) != "" {
+		// Select the parser from the media type only: media types are case-insensitive
+		// (RFC 9110 section 8.3.1), and parameters are not part of the type.
+		kind, boundary, err := parseContentType(val)
+		if err != nil {
+			return nil, false, err
+		}
+
+		switch kind {
+		case bodyTypeJSON:
 
 			if body == "" {
 				if len(rawBody) == 0 {
@@ -168,7 +239,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 			if err != nil {
 				return nil, false, err
 			}
-		} else if strings.Contains(val, "application/grpc") {
+		case bodyTypeGRPC:
 
 			if protoSet == nil {
 				return nil, false, nil
@@ -198,7 +269,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 			if !known {
 				return nil, false, nil
 			}
-		} else if strings.Contains(val, "application/x-www-form-urlencoded") {
+		case bodyTypeURLEncoded:
 			var payload string
 			switch {
 			case body != "":
@@ -225,7 +296,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 			}
 
 			data = map[string][]string(parsed)
-		} else if strings.Contains(val, "multipart/form-data") {
+		case bodyTypeMultipart:
 			var payload string
 			switch {
 			case body != "":
@@ -244,16 +315,6 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 				if truncated {
 					return nil, true, nil
 				}
-			}
-
-			_, params, err := mime.ParseMediaType(headers["content-type"])
-			if err != nil {
-				return nil, false, err
-			}
-
-			boundary, ok := params["boundary"]
-			if !ok {
-				return nil, false, nil
 			}
 
 			values := map[string][]any{}
@@ -279,7 +340,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 				}
 
 				switch {
-				case strings.Contains(p.Header.Get("Content-Type"), "application/json"):
+				case isJSONPart(p.Header.Get("Content-Type")):
 					var jsonValue any
 					if err := util.UnmarshalJSON(value, &jsonValue); err != nil {
 						return nil, false, err
@@ -291,7 +352,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 			}
 
 			data = values
-		} else {
+		default:
 			logger.Debug("content-type: %s parsing not supported", val)
 		}
 	} else {
