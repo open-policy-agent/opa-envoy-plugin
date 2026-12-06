@@ -174,6 +174,15 @@ func RequestToInput(req any, logger logging.Logger, protoSet *protoregistry.File
 	return input, nil
 }
 
+// parseQuery parses a query string (or an application/x-www-form-urlencoded body) like
+// url.ParseQuery, but keeps a literal ';' as part of the key or value. Since Go 1.17,
+// url.ParseQuery rejects any ';' ("invalid semicolon separator in query"), which failed the
+// whole request even though ';' is a valid query character (RFC 3986 sub-delims). Envoy and
+// most backends only split on '&', so the input now matches what they read.
+func parseQuery(query string) (url.Values, error) {
+	return url.ParseQuery(strings.ReplaceAll(query, ";", "%3B"))
+}
+
 func getParsedPathAndQuery(path string) ([]string, map[string]any, error) {
 	rawPath, rawQuery, _ := strings.Cut(path, "?")
 
@@ -184,7 +193,7 @@ func getParsedPathAndQuery(path string) ([]string, map[string]any, error) {
 
 	parsedPath := strings.Split(strings.TrimLeft(decodedPath, "/"), "/")
 
-	query, err := url.ParseQuery(rawQuery)
+	query, err := parseQuery(rawQuery)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -290,7 +299,7 @@ func getParsedBody(logger logging.Logger, headers map[string]string, body string
 				}
 			}
 
-			parsed, err := url.ParseQuery(payload)
+			parsed, err := parseQuery(payload)
 			if err != nil {
 				return nil, false, err
 			}

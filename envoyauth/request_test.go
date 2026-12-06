@@ -252,6 +252,19 @@ func TestGetParsedBody(t *testing.T) {
 		}
 	  }`
 
+	requestContentTypeURLEncodedSemicolon := `{
+		"attributes": {
+		  "request": {
+			"http": {
+			  "headers": {
+				"content-type": "application/x-www-form-urlencoded"
+			  },
+			  "body": "callback=done();&lastname=bar"
+			}
+		  }
+		}
+	  }`
+
 	requestContentTypeURLEncodedTruncated := `{
 		"attributes": {
 		  "request": {
@@ -372,6 +385,10 @@ func TestGetParsedBody(t *testing.T) {
 			map[string]any{"name": "bar"},
 		},
 	}
+	expectedURLEncodedObjectSemicolon := map[string][]string{
+		"callback": {"done();"},
+		"lastname": {"bar"},
+	}
 	expectedContentTypeJSONRawBody := map[string]any{
 		"firstname": "foo",
 		"lastname":  "bar",
@@ -400,6 +417,7 @@ func TestGetParsedBody(t *testing.T) {
 		"content_type_url_encoded":                   {input: createCheckRequest(requestContentTypeURLEncoded), want: expectedURLEncodedObject, isBodyTruncated: false, err: nil},
 		"content_type_url_encoded_empty":             {input: createCheckRequest(requestContentTypeURLEncodedEmpty), want: nil, isBodyTruncated: false, err: nil},
 		"content_type_url_encoded_multiple_values":   {input: createCheckRequest(requestContentTypeURLEncodedMultipleKeys), want: expectedURLEncodedObjectMultipleValues, isBodyTruncated: false, err: nil},
+		"content_type_url_encoded_semicolon":         {input: createCheckRequest(requestContentTypeURLEncodedSemicolon), want: expectedURLEncodedObjectSemicolon, isBodyTruncated: false, err: nil},
 		"content_type_url_encoded_truncated":         {input: createCheckRequest(requestContentTypeURLEncodedTruncated), want: nil, isBodyTruncated: true, err: nil},
 		"content_type_json_with_raw_body":            {input: createCheckRequest(requestContentTypeJSONRawBody), want: expectedContentTypeJSONRawBody, isBodyTruncated: false, err: nil},
 		"partial_body_json":                          {input: createCheckRequest(requestPartialBodyJSON), want: nil, isBodyTruncated: true, err: nil},
@@ -726,6 +744,21 @@ func TestParsedPathAndQuery(t *testing.T) {
 			createExtReqWithPath("//x/people?a=1"),
 			[]string{"x", "people"},
 			map[string]any{"a": []string{"1"}},
+		},
+		{
+			createExtReqWithPath("/my/test/path?callback=done();&a=1"),
+			[]string{"my", "test", "path"},
+			map[string]any{"callback": []string{"done();"}, "a": []string{"1"}},
+		},
+		{
+			createExtReqWithPath("/my/test/path?a=1;b=2"),
+			[]string{"my", "test", "path"},
+			map[string]any{"a": []string{"1;b=2"}},
+		},
+		{
+			createExtReqWithPath("/my/test/path?a=1%3Bb&c;d=2"),
+			[]string{"my", "test", "path"},
+			map[string]any{"a": []string{"1;b"}, "c;d": []string{"2"}},
 		},
 	}
 
