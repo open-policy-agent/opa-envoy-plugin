@@ -151,6 +151,8 @@ func newWithContext(ctx context.Context, m *plugins.Manager, cfg *Config) plugin
 	grpcOpts := []grpc.ServerOption{
 		grpc.MaxRecvMsgSize(cfg.GRPCMaxRecvMsgSize),
 		grpc.MaxSendMsgSize(cfg.GRPCMaxSendMsgSize),
+		grpc.UnaryInterceptor(unaryPanicRecoveryInterceptor(m.Logger())),
+		grpc.StreamInterceptor(streamPanicRecoveryInterceptor(m.Logger())),
 	}
 	var distributedTracingOpts tracing.Options = nil
 	if m.TracerProvider() != nil {
